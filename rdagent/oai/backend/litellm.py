@@ -169,12 +169,16 @@ class LiteLLMAPIBackend(APIBackend):
         if LITELLM_SETTINGS.log_llm_chat_content:
             logger.info(f"{LogColors.GREEN}Using chat model{LogColors.END} {model}", tag="llm_messages")
 
+        usage = None
         if LITELLM_SETTINGS.chat_stream:
             if LITELLM_SETTINGS.log_llm_chat_content:
                 logger.info(f"{LogColors.BLUE}assistant:{LogColors.END}", tag="llm_messages")
             content = ""
             finish_reason = None
             for message in response:
+                usage = getattr(message, "usage", None) or usage
+                if not message["choices"]:
+                    continue
                 if message["choices"][0]["finish_reason"]:
                     finish_reason = message["choices"][0]["finish_reason"]
                 if "content" in message["choices"][0]["delta"]:
@@ -187,7 +191,8 @@ class LiteLLMAPIBackend(APIBackend):
             if LITELLM_SETTINGS.log_llm_chat_content:
                 logger.info("\n", raw=True, tag="llm_messages")
         else:
-            content = str(response.choices[0].message.content)
+            usage = getattr(response, "usage", None)
+            content = str(response.choices[0].message.content or "")
             finish_reason = response.choices[0].finish_reason
             finish_reason_str = (
                 f"({LogColors.RED}Finish reason: {finish_reason}{LogColors.END})"
@@ -223,6 +228,9 @@ class LiteLLMAPIBackend(APIBackend):
                 "model": model,
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
+                "finish_reason": finish_reason,
+                "provider_completion_tokens": getattr(usage, "completion_tokens", None),
+                "provider_reasoning_tokens": getattr(getattr(usage, "completion_tokens_details", None), "reasoning_tokens", None),
                 "cost": cost,
                 "accumulated_cost": ACC_COST,
             },

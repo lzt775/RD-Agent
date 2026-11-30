@@ -34,6 +34,10 @@ except ImportError:
     openai_imported = False
 
 
+class EmptyChatCompletionError(RuntimeError):
+    """The caller requested visible output and must decide whether to retry."""
+
+
 class JSONParser:
     """JSON parser supporting multiple strategies"""
 
@@ -538,6 +542,8 @@ class APIBackend(ABC):
                     return self._create_embedding_with_cache(*args, **kwargs)
                 if chat_completion:
                     return self._create_chat_completion_auto_continue(*args, **kwargs)
+            except EmptyChatCompletionError:
+                raise
             except Exception as e:  # noqa: BLE001
                 if getattr(e, "status_code", None) == 429:
                     response = getattr(e, "response", None)
@@ -642,6 +648,7 @@ class APIBackend(ABC):
         response_format: Optional[Union[dict, Type[BaseModel]]] = None,
         code_block_language: Optional[str] = None,
         code_block_fallback: bool = False,
+        reject_empty_response: bool = False,
         **kwargs: Any,
     ) -> str:
         """
@@ -661,6 +668,8 @@ class APIBackend(ABC):
         if self.use_chat_cache:
             cache_result = self.cache.chat_get(input_content_json)
             if cache_result is not None:
+                if reject_empty_response and not cache_result.strip():
+                    raise EmptyChatCompletionError("empty cached response")
                 if LLM_SETTINGS.log_llm_chat_content:
                     logger.info(self._build_log_messages(messages), tag="llm_messages")
                     logger.info(f"{LogColors.CYAN}Response:{cache_result}{LogColors.END}", tag="llm_messages")
@@ -682,6 +691,8 @@ class APIBackend(ABC):
                 response_format=response_format,
                 **kwargs,
             )
+            if reject_empty_response and not (response or "").strip():
+                raise EmptyChatCompletionError(f"empty response (finish_reason={finish_reason})")
             all_response += response
 
             # Handle litellm bug: finish_reason='stop' but code block not closed
@@ -710,6 +721,9 @@ class APIBackend(ABC):
                 if match:
                     all_response = match.group(1)
                 # If no match at all, keep original content
+
+        if reject_empty_response and not all_response.strip():
+            raise EmptyChatCompletionError(f"empty visible response (finish_reason={finish_reason})")
 
         # 3) format checking
         if response_format == {"type": "json_object"} or json_target_type:
