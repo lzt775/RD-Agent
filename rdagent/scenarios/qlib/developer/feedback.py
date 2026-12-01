@@ -66,6 +66,12 @@ def opening_gap_review(exp):
     if not ledger_path.exists():
         return guidance + "本次工作区缺逐日账本，无法核对逐日信号与成交。"
     ledger = pd.read_csv(ledger_path, index_col="date", parse_dates=["date"])
+    protocol = json.loads(Path(os.environ["RD_ETF_PROTOCOL"]).read_bytes()) if os.getenv("RD_ETF_PROTOCOL") else {}
+    if protocol.get("evaluation_version") == 2:
+        begin, end = map(pd.Timestamp, protocol["periods"]["valid"])
+        if ledger.empty or not ledger.index.to_series().between(begin, end).all():
+            raise ValueError("竞价研究评审只接受验证段账本")
+        guidance += "本次反馈只使用开发验证段，最终后段评估在研究结束后单独执行。\n"
     high = ledger.loc[ledger.gap > 0]
     evidence = {
         "高开天数": len(high),

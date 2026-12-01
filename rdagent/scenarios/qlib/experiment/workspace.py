@@ -73,6 +73,10 @@ class QlibFBWorkspace(FBWorkspace):
         if os.getenv("RD_ETF_PROTOCOL"):
             # Each prediction belongs to one recorder. Stop immediately on failure so old metrics cannot be reused.
             run_env = {"PYTHONPATH": "./", **run_env, "etf_exp_name": "etf_" + uuid4().hex}
+            if os.getenv("RD_OPENING_GAP") == "1":
+                protocol = json.loads(Path(os.environ["RD_ETF_PROTOCOL"]).read_bytes())
+                if protocol.get("evaluation_version") == 2:
+                    run_env["test_start"], run_env["test_end"] = protocol["periods"]["valid"]
             if "batch_size" in run_env:
                 # Qlib drops the final incomplete batch in both training and validation.
                 run_env["batch_size"] = str(min(16, int(run_env["batch_size"])))
