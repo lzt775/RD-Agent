@@ -185,9 +185,15 @@ factor_feedback_generation:
       3. Final Goal: To continuously accumulate factors that surpass each iteration to maintain the best SOTA.
     
     When judging the results:
+      {% if etf_account | default(false) %}
+      Compare the recorded portfolio net return against the original account (gain_pp, in percentage points).
+      Use the reported trigger count, fees and drawdown to assess practical evidence. When the all-high
+      control exists also compare gain_over_all_high_pp. Report ties, missing tests or unaltered trades.
+      {% else %}
       1. Any small improvement should be considered for inclusion as SOTA (set `Replace Best Result` as yes).
       2. If the new factor(s) shows an improvement in the annualized return, recommend it to replace the current best result.
       3. Minor variations in other metrics are acceptable as long as the annualized return improves.
+      {% endif %}
 
     Consider Changing Direction for Significant Gaps with SOTA:
       - If the new results significantly differ from the SOTA, consider exploring a new direction (write new type factors).
@@ -252,6 +258,8 @@ model_feedback_generation:
     Specific Task: {{ sota_task }}
     Code Implementation: {{ sota_code }}
     Result: {{ sota_result }}
+    {% elif etf_account | default(false) %}
+    # First model experiment: compare with the original simulated account using the saved net results.
     {% else %}
     # This is the first round. No previous information available. As long as the performance is not too negative (eg.ICIR is greater than 0), treat it as successful. Do not set the threshold too high.  
     {% endif %} 
@@ -265,11 +273,16 @@ model_feedback_generation:
     Result: {{ exp_result }}
 
     # When judging the results:
+    {% if etf_account | default(false) %}
+    Compare portfolio net return, gain_pp against the original account, triggers, fees and drawdown.
+    Evaluate gain_over_all_high_pp when available. Specify what the observed trades and sample can support.
+    {% else %}
     1. **Recommendation for Replacement:**
       - If the new model's performance shows an improvement in the annualized return, recommend it to replace the current SOTA result.
       - Minor variations in other metrics are acceptable as long as the annualized return improves.
     2.  Consider Changing Direction When Results Are Significantly Worse Than SOTA:
       - If the new results significantly worse than the SOTA, consider exploring a new direction, like change a model architecture.
+    {% endif %}
 
 action_gen:
   system: |-

@@ -21,25 +21,32 @@ IMPORTANT_METRICS = [
     "1day.excess_return_with_cost.max_drawdown",
 ]
 
+ACCOUNT_METRICS = ["portfolio_net_pct", "baseline_net_pct", "gain_pp", "all_high_net_pct",
+                   "gain_over_all_high_pp", "max_drawdown_pct", "triggers", "cost_cny"]
+
+
+def review_metrics(result):
+    keys = list(IMPORTANT_METRICS)
+    if os.getenv("RD_ETF_PROTOCOL"):
+        keys.extend(key for key in ACCOUNT_METRICS if key in result.index)
+    return result.loc[keys]
+
 
 def process_results(current_result, sota_result):
     # Convert the results to dataframes
-    current_df = pd.DataFrame(current_result)
-    sota_df = pd.DataFrame(sota_result)
+    current_df = pd.DataFrame(review_metrics(current_result))
+    sota_df = pd.DataFrame(review_metrics(sota_result))
 
     # Set the metric as the index
     current_df.index.name = "metric"
     sota_df.index.name = "metric"
 
     # Rename the value column to reflect the result type
-    current_df.rename(columns={"0": "Current Result"}, inplace=True)
-    sota_df.rename(columns={"0": "SOTA Result"}, inplace=True)
+    current_df.columns = ["Current Result"]
+    sota_df.columns = ["SOTA Result"]
 
     # Combine the dataframes on the Metric index
     combined_df = pd.concat([current_df, sota_df], axis=1)
-
-    # Filter the combined DataFrame to retain only the important metrics
-    filtered_combined_df = combined_df.loc[IMPORTANT_METRICS]
 
     def format_filtered_combined_df(filtered_combined_df: pd.DataFrame) -> str:
         results = []
@@ -49,7 +56,7 @@ def process_results(current_result, sota_result):
             results.append(f"{metric} of Current Result is {current:.6f}, of SOTA Result is {sota:.6f}")
         return "; ".join(results)
 
-    return format_filtered_combined_df(filtered_combined_df)
+    return format_filtered_combined_df(combined_df)
 
 
 def opening_gap_review(exp):
@@ -86,7 +93,18 @@ def opening_gap_review(exp):
         evidence["相对逢高开减仓扣费收益差（百分点）"] = float(exp.result["gain_over_all_high_pp"])
     factors_path = folder / "combined_factors_df.parquet"
     if factors_path.exists():
-        factors = pd.read_parquet(factors_path)["feature"].xs("SH588170", level="instrument").reindex(high.index)
+        features = pd.read_parquet(factors_path)["feature"]
+        instruments = features.index.get_level_values("instrument").unique()
+        ticker = str(protocol.get("ticker") or "").upper()
+        matches = [code for code in instruments if str(code).upper() == ticker or
+                   (len(ticker) == 6 and str(code).upper() in {"SH"+ticker, "SZ"+ticker, "BJ"+ticker})]
+        if not ticker and len(instruments) == 1:
+            matches = list(instruments)
+        if len(matches) != 1:
+            evidence["因子分组缺口"] = "工作区因子表无法唯一匹配协议标的 " + ticker
+            return guidance + json.dumps(evidence, ensure_ascii=False, allow_nan=False)
+        evidence["因子分组标的"] = str(matches[0])
+        factors = features.xs(matches[0], level="instrument").reindex(high.index)
         groups = {}
         for name, values in factors.items():
             summary = {"缺值天数": int(values.isna().sum())}
@@ -122,14 +140,10 @@ class QlibFactorExperiment2Feedback(Experiment2Feedback):
         combined_result = process_results(current_result, sota_result)
 
         # Generate the system prompt
-        if isinstance(self.scen, QlibQuantScenario):
-            sys_prompt = T("scenarios.qlib.prompts:factor_feedback_generation.system").r(
-                scenario=self.scen.get_scenario_all_desc(action="factor")
-            )
-        else:
-            sys_prompt = T("scenarios.qlib.prompts:factor_feedback_generation.system").r(
-                scenario=self.scen.get_scenario_all_desc()
-            )
+        scenario = (self.scen.get_scenario_all_desc(action="factor") if isinstance(self.scen, QlibQuantScenario)
+                    else self.scen.get_scenario_all_desc())
+        sys_prompt = T("scenarios.qlib.prompts:factor_feedback_generation.system").r(
+            scenario=scenario, etf_account=bool(os.getenv("RD_ETF_PROTOCOL")))
 
         # Generate the user prompt
         usr_prompt = T("scenarios.qlib.prompts:factor_feedback_generation.user").r(
@@ -183,14 +197,9 @@ class QlibModelExperiment2Feedback(Experiment2Feedback):
         logger.info("Generating feedback...")
 
         # Generate the system prompt
-        if isinstance(self.scen, QlibQuantScenario):
-            sys_prompt = T("scenarios.qlib.prompts:model_feedback_generation.system").r(
-                scenario=self.scen.get_scenario_all_desc(action="model")
-            )
-        else:
-            sys_prompt = T("scenarios.qlib.prompts:factor_feedback_generation.system").r(
-                scenario=self.scen.get_scenario_all_desc()
-            )
+        scenario = (self.scen.get_scenario_all_desc(action="model") if isinstance(self.scen, QlibQuantScenario)
+                    else self.scen.get_scenario_all_desc())
+        sys_prompt = T("scenarios.qlib.prompts:model_feedback_generation.system").r(scenario=scenario)
 
         # Generate the user prompt
         SOTA_hypothesis, SOTA_experiment = trace.get_sota_hypothesis_and_experiment()
@@ -198,10 +207,11 @@ class QlibModelExperiment2Feedback(Experiment2Feedback):
             sota_hypothesis=SOTA_hypothesis,
             sota_task=SOTA_experiment.sub_tasks[0].get_task_information() if SOTA_hypothesis else None,
             sota_code=SOTA_experiment.sub_workspace_list[0].file_dict.get("model.py") if SOTA_hypothesis else None,
-            sota_result=SOTA_experiment.result.loc[IMPORTANT_METRICS] if SOTA_hypothesis else None,
+            sota_result=review_metrics(SOTA_experiment.result) if SOTA_hypothesis else None,
             hypothesis=hypothesis,
             exp=exp,
-            exp_result=exp.result.loc[IMPORTANT_METRICS] if exp.result is not None else "execution failed",
+            exp_result=review_metrics(exp.result) if exp.result is not None else "execution failed",
+            etf_account=bool(os.getenv("RD_ETF_PROTOCOL")),
         )
         user_prompt += opening_gap_review(exp)
 
@@ -215,17 +225,6 @@ class QlibModelExperiment2Feedback(Experiment2Feedback):
 
         # Parse the JSON response to extract the feedback
         response_json_hypothesis = json.loads(response)
-
-        # Call the APIBackend to generate the response for hypothesis feedback
-        response_hypothesis = APIBackend().build_messages_and_create_chat_completion(
-            user_prompt=user_prompt,
-            system_prompt=sys_prompt,
-            json_mode=True,
-            json_target_type=Dict[str, str | bool | int],
-        )
-
-        # Parse the JSON response to extract the feedback
-        response_json_hypothesis = json.loads(response_hypothesis)
         return HypothesisFeedback(
             observations=response_json_hypothesis.get("Observations", "No observations provided"),
             hypothesis_evaluation=response_json_hypothesis.get("Feedback for Hypothesis", "No feedback provided"),

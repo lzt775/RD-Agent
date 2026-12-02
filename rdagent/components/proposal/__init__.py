@@ -55,6 +55,8 @@ class LLMHypothesisGen(HypothesisGen):
             ),
             RAG=context_dict["RAG"],
         )
+        if plan and plan.get("research_evidence"):
+            user_prompt += "\n\nResearch evidence and analyst handoffs for this trial:\n" + plan["research_evidence"]
 
         resp = APIBackend().build_messages_and_create_chat_completion(
             user_prompt, system_prompt, json_mode=json_flag, json_target_type=dict[str, str]

@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 from typing import List, Tuple
 
 from rdagent.components.coder.model_coder.model import ModelExperiment, ModelTask
@@ -9,6 +11,29 @@ from rdagent.scenarios.qlib.experiment.quant_experiment import QlibQuantScenario
 from rdagent.utils.agent.tpl import T
 
 QlibModelHypothesis = Hypothesis
+
+
+def model_design_guidance():
+    """Use the active study's training evidence when choosing a model and its complexity."""
+    text = ("Choose the model, lookback, regularization and training parameters for the available instruments, "
+            "time ordering and supported input shape. Compare with a simple baseline. "
+            "Eligible training rows are known only after features and labels are aligned.")
+    context = json.loads(os.environ.get("RD_TRAINING_CONTEXT") or "{}")
+    if protocol_path := os.getenv("RD_ETF_PROTOCOL"):
+        text += " Study the single ETF over time. " + os.getenv("RD_ETF_EXECUTION_RULE", "")
+        if not context:
+            protocol = json.loads(Path(protocol_path).read_bytes())
+            train = protocol.get("coverage", {}).get("train", {})
+            context = {"train": protocol["periods"]["train"], "calendar_sessions": train.get("sessions"),
+                       "high_open_sessions": train.get("high_opens"), "universe_members": 1}
+    measured = {k: context[k] for k in ("train", "calendar_sessions", "universe_members", "high_open_sessions", "sample_unit")
+                if context.get(k) is not None}
+    if measured:
+        text += (" Training window and observed coverage (calendar_sessions counts trading dates, not fitted rows): "
+                 + json.dumps(measured, ensure_ascii=False))
+    if brief := os.getenv("RD_MODEL_BRIEF"):
+        text += "\nRequested architecture: " + brief
+    return text
 
 
 class QlibModelHypothesisGen(ModelHypothesisGen):
@@ -51,7 +76,7 @@ class QlibModelHypothesisGen(ModelHypothesisGen):
             "hypothesis_and_feedback": hypothesis_and_feedback,
             "last_hypothesis_and_feedback": last_hypothesis_and_feedback,
             "SOTA_hypothesis_and_feedback": sota_hypothesis_and_feedback,
-            "RAG": "1. In Quantitative Finance, market data could be time-series, and GRU model/LSTM model are suitable for them. Do not generate GNN model as for now.\n2. The training data consists of less than 1 million samples for the training set and approximately 250,000 samples for the validation set. Please design the hyperparameters accordingly and control the model size. This has a significant impact on the training results. If you believe that the previous model itself is good but the training hyperparameters or model hyperparameters are not optimal, you can return the same model and adjust these parameters instead.",
+            "RAG": model_design_guidance(),
             "hypothesis_output_format": T("scenarios.qlib.prompts:hypothesis_output_format").r(),
             "hypothesis_specification": T("scenarios.qlib.prompts:model_hypothesis_specification").r(),
         }
@@ -128,7 +153,7 @@ class QlibModelHypothesis2Experiment(ModelHypothesis2Experiment):
             "SOTA_hypothesis_and_feedback": sota_hypothesis_and_feedback,
             "experiment_output_format": experiment_output_format,
             "target_list": [],
-            "RAG": "Note, the training data consists of less than 1 million samples for the training set and approximately 250,000 samples for the validation set. Please design the hyperparameters accordingly and control the model size. This has a significant impact on the training results. If you believe that the previous model itself is good but the training hyperparameters or model hyperparameters are not optimal, you can return the same model and adjust these parameters instead.",
+            "RAG": model_design_guidance(),
         }, True
 
     def convert_response(self, response: str, hypothesis: Hypothesis, trace: Trace) -> ModelExperiment:
